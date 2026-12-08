@@ -57,4 +57,8 @@
 // Allow us, for test purposes, to encode invalid enum values.
 #define CHIP_CONFIG_IM_ENABLE_ENCODING_SENTINEL_ENUM_VALUES 1
 
+// The prototype hybrid PQC CASE Sigma2 carries an ML-KEM-768 ciphertext and
+// exceeds the IPv6 minimum MTU (see config/standalone/CHIPProjectConfig.h).
+#define CHIP_CONFIG_MAX_IP_PACKET_SIZE_BYTES 4000
+
 #endif /* CHIPPROJECTCONFIG_H */
