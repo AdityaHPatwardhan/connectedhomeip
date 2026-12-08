@@ -80,6 +80,8 @@ enum class Sigma1Tags : uint8_t
     kInitiatorSessionParams = 5,
     kResumptionID           = 6,
     kResume1MIC             = 7,
+    // Prototype hybrid PQC extension, not in the Matter spec.
+    kInitiatorMlKemEncapsKey = 8,
 };
 
 enum class Sigma2Tags : uint8_t
@@ -89,6 +91,8 @@ enum class Sigma2Tags : uint8_t
     kResponderEphPubKey     = 3,
     kEncrypted2             = 4,
     kResponderSessionParams = 5,
+    // Prototype hybrid PQC extension, not in the Matter spec.
+    kResponderMlKemCiphertext = 6,
 };
 
 enum class Sigma2ResumeTags : uint8_t
@@ -129,6 +133,9 @@ constexpr uint8_t kKDFSR2Info[] = { 0x53, 0x69, 0x67, 0x6d, 0x61, 0x32 };
 constexpr uint8_t kKDFSR3Info[] = { 0x53, 0x69, 0x67, 0x6d, 0x61, 0x33 };
 
 constexpr uint8_t kKDFS1RKeyInfo[] = { 0x53, 0x69, 0x67, 0x6d, 0x61, 0x31, 0x5f, 0x52, 0x65, 0x73, 0x75, 0x6d, 0x65 };
+
+// "PQCHybrid" - prototype hybrid PQC KEM-combiner info, not in the Matter spec.
+constexpr uint8_t kKDFHybridSecretInfo[] = { 0x50, 0x51, 0x43, 0x48, 0x79, 0x62, 0x72, 0x69, 0x64 };
 constexpr uint8_t kKDFS2RKeyInfo[] = { 0x53, 0x69, 0x67, 0x6d, 0x61, 0x32, 0x5f, 0x52, 0x65, 0x73, 0x75, 0x6d, 0x65 };
 
 constexpr uint8_t kResume1MIC_Nonce[] =
@@ -795,6 +802,19 @@ CHIP_ERROR CASESession::SendSigma1()
     ReturnErrorOnFailure(mEphemeralKey->Initialize(ECPKeyTarget::ECDH));
     encodeSigma1Inputs.initiatorEphPubKey = &mEphemeralKey->Pubkey();
 
+    // Prototype hybrid PQC: offer an ML-KEM-768 encapsulation key when the crypto
+    // backend supports it. The responder accepts by returning a ciphertext in Sigma2.
+    uint8_t mlKemEncapsKey[Crypto::kMlKem768_EncapsulationKey_Length];
+    mMlKemOffered = false;
+    if (Crypto::IsMlKem768Supported())
+    {
+        MutableByteSpan encapsKeySpan(mlKemEncapsKey);
+        MutableByteSpan decapsSeedSpan(mMlKemDecapsSeed.Bytes(), mMlKemDecapsSeed.Capacity());
+        ReturnErrorOnFailure(Crypto::MlKem768GenerateKeypair(encapsKeySpan, decapsSeedSpan));
+        encodeSigma1Inputs.initiatorMlKemEncapsKey = encapsKeySpan;
+        mMlKemOffered                              = true;
+    }
+
     // Fill in the random value
     ReturnErrorOnFailure(DRBG_get_bytes(mInitiatorRandom, sizeof(mInitiatorRandom)));
     encodeSigma1Inputs.initiatorRandom = ByteSpan(mInitiatorRandom);
@@ -886,7 +906,8 @@ CHIP_ERROR CASESession::EncodeSigma1(System::PacketBufferHandle & msg, EncodeSig
                                             kP256_PublicKey_Length,                      // InitiatorEphPubKey,
                                             SessionParameters::kEstimatedTLVSize,        // initiatorSessionParams
                                             SessionResumptionStorage::kResumptionIdSize, // resumptionId
-                                            CHIP_CRYPTO_AEAD_MIC_LENGTH_BYTES            // initiatorResumeMIC
+                                            CHIP_CRYPTO_AEAD_MIC_LENGTH_BYTES,           // initiatorResumeMIC
+                                            input.initiatorMlKemEncapsKey.size()         // prototype hybrid PQC offer
     );
 
     msg = System::PacketBufferHandle::New(dataLen);
@@ -924,6 +945,11 @@ CHIP_ERROR CASESession::EncodeSigma1(System::PacketBufferHandle & msg, EncodeSig
         {
             ReturnErrorOnFailure(tlvWriter.Put(AsTlvContextTag(Sigma1Tags::kResume1MIC), input.initiatorResumeMIC));
         }
+    }
+
+    if (!input.initiatorMlKemEncapsKey.empty())
+    {
+        ReturnErrorOnFailure(tlvWriter.Put(AsTlvContextTag(Sigma1Tags::kInitiatorMlKemEncapsKey), input.initiatorMlKemEncapsKey));
     }
 
     ReturnErrorOnFailure(tlvWriter.EndContainer(outerContainerType));
@@ -1122,6 +1148,21 @@ CASESession::NextStep CASESession::HandleSigma1(System::PacketBufferHandle && ms
     //  mRemotePubKey.Length() == initiatorPubKey.size() == kP256_PublicKey_Length.
     memcpy(mRemotePubKey.Bytes(), parsedSigma1.initiatorEphPubKey.data(), mRemotePubKey.Length());
 
+    // Prototype hybrid PQC: accept the initiator's ML-KEM-768 offer when the crypto
+    // backend supports it. The ciphertext and pending shared secret are consumed in
+    // PrepareSigma2(). The initiator falls back to classical CASE when no offer is
+    // accepted, so lack of backend support does not fail the handshake.
+    mMlKemAccepted = false;
+    if (!parsedSigma1.initiatorMlKemEncapsKey.empty() && Crypto::IsMlKem768Supported())
+    {
+        MutableByteSpan ciphertextSpan(mMlKemCiphertext);
+        MutableByteSpan kemSecretSpan(mMlKemPendingSharedSecret.Bytes(), mMlKemPendingSharedSecret.Capacity());
+        ReturnErrorVariantOnFailure(
+            NextStep, Crypto::MlKem768Encapsulate(parsedSigma1.initiatorMlKemEncapsKey, ciphertextSpan, kemSecretSpan));
+        mMlKemAccepted = true;
+        ChipLogProgress(SecureChannel, "CASE hybrid PQC: accepted ML-KEM-768 offer");
+    }
+
     CHIP_ERROR err = CHIP_NO_ERROR;
 
     // Attempt to match the initiator's desired destination based on local fabric table.
@@ -1254,6 +1295,15 @@ CHIP_ERROR CASESession::PrepareSigma2(EncodeSigma2Inputs & outSigma2Data)
     // Generate a Shared Secret
     ReturnErrorOnFailure(mEphemeralKey->ECDH_derive_secret(mRemotePubKey, mSharedSecret));
 
+    // Prototype hybrid PQC: fold the ML-KEM secret from HandleSigma1() into the
+    // shared secret before any key is derived from it.
+    if (mMlKemAccepted)
+    {
+        ReturnErrorOnFailure(MixMlKemSecretIntoSharedSecret(ByteSpan(mMlKemPendingSharedSecret.ConstBytes(),
+                                                                     mMlKemPendingSharedSecret.Capacity())));
+        outSigma2Data.responderMlKemCiphertext = ByteSpan(mMlKemCiphertext);
+    }
+
     SensitiveDataFixedBuffer<kIPKSize + kSigmaParamRandomNumberSize + kP256_PublicKey_Length + kSHA256_Hash_Length> msgSalt;
 
     MutableByteSpan saltSpan(msgSalt.Bytes(), msgSalt.Capacity());
@@ -1350,11 +1400,12 @@ CHIP_ERROR CASESession::EncodeSigma2(System::PacketBufferHandle & msgR2, EncodeS
     // Check if length of msgR2Encrypted is set and is at least larger than the MIC length
     VerifyOrReturnError(input.encrypted2Length > CHIP_CRYPTO_AEAD_MIC_LENGTH_BYTES, CHIP_ERROR_INCORRECT_STATE);
 
-    size_t dataLen = EstimateStructOverhead(kSigmaParamRandomNumberSize,         // responderRandom
-                                            sizeof(uint16_t),                    // responderSessionId
-                                            kP256_PublicKey_Length,              // responderEphPubKey
-                                            input.encrypted2Length,              // encrypted2
-                                            SessionParameters::kEstimatedTLVSize // responderSessionParams
+    size_t dataLen = EstimateStructOverhead(kSigmaParamRandomNumberSize,          // responderRandom
+                                            sizeof(uint16_t),                     // responderSessionId
+                                            kP256_PublicKey_Length,               // responderEphPubKey
+                                            input.encrypted2Length,               // encrypted2
+                                            SessionParameters::kEstimatedTLVSize, // responderSessionParams
+                                            input.responderMlKemCiphertext.size() // prototype hybrid PQC ciphertext
     );
 
     msgR2 = System::PacketBufferHandle::New(dataLen);
@@ -1382,6 +1433,12 @@ CHIP_ERROR CASESession::EncodeSigma2(System::PacketBufferHandle & msgR2, EncodeS
 
     ReturnErrorOnFailure(
         EncodeSessionParameters(AsTlvContextTag(Sigma2Tags::kResponderSessionParams), input.responderSessionParams, tlvWriterMsg2));
+
+    if (!input.responderMlKemCiphertext.empty())
+    {
+        ReturnErrorOnFailure(
+            tlvWriterMsg2.Put(AsTlvContextTag(Sigma2Tags::kResponderMlKemCiphertext), input.responderMlKemCiphertext));
+    }
 
     ReturnErrorOnFailure(tlvWriterMsg2.EndContainer(outerContainerType));
     ReturnErrorOnFailure(tlvWriterMsg2.Finalize(&msgR2));
@@ -1573,6 +1630,23 @@ CHIP_ERROR CASESession::HandleSigma2(System::PacketBufferHandle && msg)
     // Generate a Shared Secret
     ReturnErrorOnFailure(mEphemeralKey->ECDH_derive_secret(mRemotePubKey, mSharedSecret));
 
+    // Prototype hybrid PQC: a ciphertext is only valid as the response to our offer.
+    // A responder without ML-KEM support omits it and the handshake stays classical.
+    if (!parsedSigma2.responderMlKemCiphertext.empty())
+    {
+        VerifyOrReturnError(mMlKemOffered, CHIP_ERROR_INVALID_CASE_PARAMETER);
+        Crypto::SensitiveDataFixedBuffer<Crypto::kMlKem768_SharedSecret_Length> kemSecret;
+        MutableByteSpan kemSecretSpan(kemSecret.Bytes(), kemSecret.Capacity());
+        ReturnErrorOnFailure(Crypto::MlKem768Decapsulate(ByteSpan(mMlKemDecapsSeed.ConstBytes(), mMlKemDecapsSeed.Capacity()),
+                                                         parsedSigma2.responderMlKemCiphertext, kemSecretSpan));
+        ReturnErrorOnFailure(MixMlKemSecretIntoSharedSecret(kemSecretSpan));
+        ChipLogProgress(SecureChannel, "CASE hybrid PQC: session secret includes ML-KEM-768 secret");
+    }
+    else if (mMlKemOffered)
+    {
+        ChipLogProgress(SecureChannel, "CASE hybrid PQC: responder declined ML-KEM-768 offer, classical session");
+    }
+
     // Generate the S2K key
     AutoReleaseSessionKey sr2k(*mSessionManager->GetSessionKeystore());
     {
@@ -1734,6 +1808,14 @@ CHIP_ERROR CASESession::ParseSigma2(ContiguousBufferTLVReader & tlvReader, Parse
                                                               outParsedSigma2.responderSessionParams));
         outParsedSigma2.responderSessionParamStructPresent = true;
 
+        err = tlvReader.Next();
+    }
+
+    if (err == CHIP_NO_ERROR && tlvReader.GetTag() == AsTlvContextTag(Sigma2Tags::kResponderMlKemCiphertext))
+    {
+        ReturnErrorOnFailure(tlvReader.GetByteView(outParsedSigma2.responderMlKemCiphertext));
+        VerifyOrReturnError(outParsedSigma2.responderMlKemCiphertext.size() == Crypto::kMlKem768_Ciphertext_Length,
+                            CHIP_ERROR_INVALID_CASE_PARAMETER);
         err = tlvReader.Next();
     }
 
@@ -2295,6 +2377,22 @@ CHIP_ERROR CASESession::DeriveSigmaKey(const ByteSpan & salt, const ByteSpan & i
     return mSessionManager->GetSessionKeystore()->DeriveKey(mSharedSecret, salt, info, key.KeyHandle());
 }
 
+CHIP_ERROR CASESession::MixMlKemSecretIntoSharedSecret(ByteSpan kemSharedSecret)
+{
+    VerifyOrReturnError(kemSharedSecret.size() == Crypto::kMlKem768_SharedSecret_Length, CHIP_ERROR_INVALID_ARGUMENT);
+    VerifyOrReturnError(mSharedSecret.Length() == Crypto::kMax_ECDH_Secret_Length, CHIP_ERROR_INCORRECT_STATE);
+
+    Crypto::SensitiveDataFixedBuffer<Crypto::kMax_ECDH_Secret_Length + Crypto::kMlKem768_SharedSecret_Length> ikm;
+    memcpy(ikm.Bytes(), mSharedSecret.ConstBytes(), mSharedSecret.Length());
+    memcpy(ikm.Bytes() + mSharedSecret.Length(), kemSharedSecret.data(), kemSharedSecret.size());
+
+    Crypto::HKDF_sha hkdf;
+    ReturnErrorOnFailure(hkdf.HKDF_SHA256(ikm.ConstBytes(), ikm.Capacity(), nullptr, 0, kKDFHybridSecretInfo,
+                                          sizeof(kKDFHybridSecretInfo), mSharedSecret.Bytes(), Crypto::kMax_ECDH_Secret_Length));
+    ReturnErrorOnFailure(mSharedSecret.SetLength(Crypto::kMax_ECDH_Secret_Length));
+    return CHIP_NO_ERROR;
+}
+
 CHIP_ERROR CASESession::ConstructSaltSigma2(const ByteSpan & rand, const Crypto::P256PublicKey & pubkey, const ByteSpan & ipk,
                                             MutableByteSpan & salt)
 {
@@ -2555,6 +2653,14 @@ CHIP_ERROR CASESession::ParseSigma1(TLV::ContiguousBufferTLVReader & tlvReader, 
         resume1MICTagFound = true;
         ReturnErrorOnFailure(tlvReader.GetByteView(outParsedSigma1.initiatorResumeMIC));
         VerifyOrReturnError(outParsedSigma1.initiatorResumeMIC.size() == CHIP_CRYPTO_AEAD_MIC_LENGTH_BYTES,
+                            CHIP_ERROR_INVALID_CASE_PARAMETER);
+        err = tlvReader.Next();
+    }
+
+    if (err == CHIP_NO_ERROR && tlvReader.GetTag() == AsTlvContextTag(Sigma1Tags::kInitiatorMlKemEncapsKey))
+    {
+        ReturnErrorOnFailure(tlvReader.GetByteView(outParsedSigma1.initiatorMlKemEncapsKey));
+        VerifyOrReturnError(outParsedSigma1.initiatorMlKemEncapsKey.size() == Crypto::kMlKem768_EncapsulationKey_Length,
                             CHIP_ERROR_INVALID_CASE_PARAMETER);
         err = tlvReader.Next();
     }

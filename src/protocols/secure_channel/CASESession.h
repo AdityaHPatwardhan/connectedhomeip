@@ -207,6 +207,9 @@ protected:
         bool sessionResumptionRequested = false;
         ByteSpan resumptionId;
         ByteSpan initiatorResumeMIC;
+        // Prototype hybrid PQC extension (not in the Matter spec): empty when the
+        // initiator does not offer ML-KEM-768 key encapsulation.
+        ByteSpan initiatorMlKemEncapsKey;
     };
 
     struct EncodeSigma1Inputs : Sigma1Param
@@ -237,6 +240,9 @@ protected:
         Platform::ScopedMemoryBuffer<uint8_t> msgR2Encrypted;
         size_t encrypted2Length = 0;
         SessionParameters responderSessionParams;
+        // Prototype hybrid PQC extension (not in the Matter spec): empty when the
+        // responder does not accept the initiator's ML-KEM-768 offer.
+        ByteSpan responderMlKemCiphertext;
     };
     struct ParsedSigma2
     {
@@ -255,6 +261,8 @@ protected:
         SessionParameters responderSessionParams;
         uint16_t responderSessionId;
         bool responderSessionParamStructPresent = false;
+        // Prototype hybrid PQC extension (not in the Matter spec): empty when absent.
+        ByteSpan responderMlKemCiphertext;
     };
 
     struct ParsedSigma2TBEData
@@ -576,6 +584,18 @@ private:
 #if CONFIG_BUILD_FOR_HOST_UNIT_TEST
     void SetStopSigmaHandshakeAt(Optional<State> state) { mStopHandshakeAtState = state; }
 #endif // CONFIG_BUILD_FOR_HOST_UNIT_TEST
+
+    // Prototype hybrid PQC state (not in the Matter spec). When the handshake
+    // completes the ML-KEM-768 exchange, MixMlKemSecretIntoSharedSecret() replaces
+    // mSharedSecret with HKDF(ECDH secret || ML-KEM secret) so every downstream
+    // consumer of mSharedSecret uses the hybrid secret unchanged.
+    CHIP_ERROR MixMlKemSecretIntoSharedSecret(ByteSpan kemSharedSecret);
+
+    Crypto::SensitiveDataFixedBuffer<Crypto::kMlKem768_DecapsulationSeed_Length> mMlKemDecapsSeed;
+    Crypto::SensitiveDataFixedBuffer<Crypto::kMlKem768_SharedSecret_Length> mMlKemPendingSharedSecret;
+    uint8_t mMlKemCiphertext[Crypto::kMlKem768_Ciphertext_Length];
+    bool mMlKemOffered  = false; // initiator: offered ML-KEM in Sigma1
+    bool mMlKemAccepted = false; // responder: will return a ciphertext in Sigma2
 
     Crypto::Hash_SHA256_stream mCommissioningHash;
     Crypto::P256PublicKey mRemotePubKey;

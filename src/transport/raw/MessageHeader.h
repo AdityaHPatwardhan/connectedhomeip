@@ -45,7 +45,12 @@ namespace chip {
 
 namespace detail {
 // Figure out the max size of a packet we can allocate, including all headers.
-static constexpr size_t kMaxIPPacketSizeBytes       = 1280;
+// The default is the IPv6 minimum MTU per spec. The prototype hybrid PQC CASE
+// exceeds it, so standalone builds may override (see config/standalone).
+#ifndef CHIP_CONFIG_MAX_IP_PACKET_SIZE_BYTES
+#define CHIP_CONFIG_MAX_IP_PACKET_SIZE_BYTES 1280
+#endif
+static constexpr size_t kMaxIPPacketSizeBytes       = CHIP_CONFIG_MAX_IP_PACKET_SIZE_BYTES;
 static constexpr size_t kMaxUDPAndIPHeaderSizeBytes = 48;
 
 static_assert(kMaxIPPacketSizeBytes >= kMaxUDPAndIPHeaderSizeBytes + CHIP_SYSTEM_HEADER_RESERVE_SIZE,

@@ -95,4 +95,12 @@
 #define CHIP_DEVICE_ENABLE_PORT_PARAMS 1
 #endif
 
+// The prototype hybrid PQC CASE Sigma2 carries an ML-KEM-768 ciphertext and
+// exceeds the IPv6 minimum MTU. Hosts handle fragmentation, so standalone
+// builds raise the per-message limit to match the enlarged packet buffers
+// (see SystemProjectConfig.h).
+#ifndef CHIP_CONFIG_MAX_IP_PACKET_SIZE_BYTES
+#define CHIP_CONFIG_MAX_IP_PACKET_SIZE_BYTES 4000
+#endif
+
 #endif /* CHIPPROJECTCONFIG_H */

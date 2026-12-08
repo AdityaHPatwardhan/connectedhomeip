@@ -25,8 +25,9 @@
 #define SYSTEMPROJECTCONFIG_H
 
 #if CHIP_SYSTEM_CONFIG_USE_SOCKETS
-// Uncomment this for larger buffers (e.g. to support a bigger CHIP_CONFIG_TUNNEL_INTERFACE_MTU).
-// #define CHIP_SYSTEM_CONFIG_PACKETBUFFER_CAPACITY_MAX 9050
+// The prototype hybrid PQC CASE Sigma2 carries an ML-KEM-768 ciphertext and does
+// not fit the default 1583-byte buffer.
+#define CHIP_SYSTEM_CONFIG_PACKETBUFFER_CAPACITY_MAX 4096
 #endif
 
 #endif /* SYSTEMPROJECTCONFIG_H */
