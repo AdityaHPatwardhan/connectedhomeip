@@ -1784,6 +1784,53 @@ bool IsMlDsa44Supported();
 /** Returns whether this crypto backend implements ML-DSA-65 attestation operations. */
 bool IsMlDsa65Supported();
 
+/** Returns whether this crypto backend implements ML-KEM-768 key encapsulation operations. */
+bool IsMlKem768Supported();
+
+// ML-KEM-768 object sizes from FIPS 203. The decapsulation key is held as the
+// 64-byte (d || z) seed, which regenerates the full key deterministically.
+constexpr size_t kMlKem768_EncapsulationKey_Length  = 1184;
+constexpr size_t kMlKem768_DecapsulationSeed_Length = 64;
+constexpr size_t kMlKem768_Ciphertext_Length        = 1088;
+constexpr size_t kMlKem768_SharedSecret_Length      = 32;
+
+/**
+ * @brief Generate an ML-KEM-768 keypair.
+ *
+ * @param[inout] encapsulationKey Receives the public encapsulation key. Must be at least
+ *                                kMlKem768_EncapsulationKey_Length bytes; resized to fit on success.
+ * @param[inout] decapsulationSeed Receives the private (d || z) seed. Must be at least
+ *                                 kMlKem768_DecapsulationSeed_Length bytes; resized to fit on success.
+ * @return CHIP_NO_ERROR on success, CHIP_ERROR_NOT_IMPLEMENTED when IsMlKem768Supported() is false.
+ */
+CHIP_ERROR MlKem768GenerateKeypair(MutableByteSpan & encapsulationKey, MutableByteSpan & decapsulationSeed);
+
+/**
+ * @brief Encapsulate a fresh shared secret to a peer's ML-KEM-768 encapsulation key.
+ *
+ * @param[in] encapsulationKey The peer's encapsulation key (kMlKem768_EncapsulationKey_Length bytes).
+ * @param[inout] ciphertext Receives the ciphertext to send to the peer. Must be at least
+ *                          kMlKem768_Ciphertext_Length bytes; resized to fit on success.
+ * @param[inout] sharedSecret Receives the shared secret. Must be at least
+ *                            kMlKem768_SharedSecret_Length bytes; resized to fit on success.
+ * @return CHIP_NO_ERROR on success, CHIP_ERROR_NOT_IMPLEMENTED when IsMlKem768Supported() is false.
+ */
+CHIP_ERROR MlKem768Encapsulate(ByteSpan encapsulationKey, MutableByteSpan & ciphertext, MutableByteSpan & sharedSecret);
+
+/**
+ * @brief Decapsulate a shared secret with the ML-KEM-768 key regenerated from a seed.
+ *
+ * Per FIPS 203 implicit rejection, an invalid ciphertext of the correct length still
+ * yields CHIP_NO_ERROR with a pseudorandom shared secret that will not match the peer's.
+ *
+ * @param[in] decapsulationSeed The (d || z) seed from MlKem768GenerateKeypair.
+ * @param[in] ciphertext The peer's ciphertext (kMlKem768_Ciphertext_Length bytes).
+ * @param[inout] sharedSecret Receives the shared secret. Must be at least
+ *                            kMlKem768_SharedSecret_Length bytes; resized to fit on success.
+ * @return CHIP_NO_ERROR on success, CHIP_ERROR_NOT_IMPLEMENTED when IsMlKem768Supported() is false.
+ */
+CHIP_ERROR MlKem768Decapsulate(ByteSpan decapsulationSeed, ByteSpan ciphertext, MutableByteSpan & sharedSecret);
+
 CHIP_ERROR VerifyAttestationCertificateFormat(const ByteSpan & cert, AttestationCertType certType);
 
 /**

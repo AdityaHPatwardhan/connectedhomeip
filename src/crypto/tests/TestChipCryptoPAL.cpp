@@ -437,6 +437,55 @@ TEST_F(TestChipCryptoPAL, MlDsaCapabilitiesMatchOpenSslHeaders)
 #endif
 }
 
+TEST_F(TestChipCryptoPAL, MlKem768CapabilityMatchesOpenSslHeaders)
+{
+#if CHIP_CRYPTO_OPENSSL && !CHIP_CRYPTO_BORINGSSL && defined(NID_ML_KEM_768)
+    EXPECT_TRUE(IsMlKem768Supported());
+#else
+    EXPECT_FALSE(IsMlKem768Supported());
+#endif
+}
+
+TEST_F(TestChipCryptoPAL, MlKem768EncapsulationRoundTrip)
+{
+    uint8_t ekBuf[kMlKem768_EncapsulationKey_Length];
+    uint8_t seedBuf[kMlKem768_DecapsulationSeed_Length];
+    uint8_t ctBuf[kMlKem768_Ciphertext_Length];
+    uint8_t ss1Buf[kMlKem768_SharedSecret_Length];
+    uint8_t ss2Buf[kMlKem768_SharedSecret_Length];
+
+    MutableByteSpan ek(ekBuf);
+    MutableByteSpan seed(seedBuf);
+    MutableByteSpan ct(ctBuf);
+    MutableByteSpan ss1(ss1Buf);
+    MutableByteSpan ss2(ss2Buf);
+
+    if (!IsMlKem768Supported())
+    {
+        EXPECT_EQ(MlKem768GenerateKeypair(ek, seed), CHIP_ERROR_NOT_IMPLEMENTED);
+        GTEST_SKIP() << "ML-KEM-768 is not implemented by this crypto backend";
+    }
+
+    ASSERT_SUCCESS(MlKem768GenerateKeypair(ek, seed));
+    EXPECT_EQ(ek.size(), kMlKem768_EncapsulationKey_Length);
+    EXPECT_EQ(seed.size(), kMlKem768_DecapsulationSeed_Length);
+
+    ASSERT_SUCCESS(MlKem768Encapsulate(ek, ct, ss1));
+    EXPECT_EQ(ct.size(), kMlKem768_Ciphertext_Length);
+    EXPECT_EQ(ss1.size(), kMlKem768_SharedSecret_Length);
+
+    ASSERT_SUCCESS(MlKem768Decapsulate(seed, ct, ss2));
+    EXPECT_TRUE(ss1.data_equal(ss2));
+
+    // FIPS 203 implicit rejection: a corrupted ciphertext of the correct length
+    // still decapsulates without error, but to a different shared secret.
+    ctBuf[0] ^= 0xFF;
+    uint8_t ss3Buf[kMlKem768_SharedSecret_Length];
+    MutableByteSpan ss3(ss3Buf);
+    ASSERT_SUCCESS(MlKem768Decapsulate(seed, ct, ss3));
+    EXPECT_FALSE(ss1.data_equal(ss3));
+}
+
 TEST_F(TestChipCryptoPAL, TestAES_CTR_128CryptTestVectors)
 {
     HeapChecker heapChecker;

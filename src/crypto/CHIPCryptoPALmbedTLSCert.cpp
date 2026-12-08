@@ -244,6 +244,27 @@ bool IsMlDsa65Supported()
     return false;
 }
 
+// ML-KEM key encapsulation is not implemented by this backend.
+bool IsMlKem768Supported()
+{
+    return false;
+}
+
+CHIP_ERROR MlKem768GenerateKeypair(MutableByteSpan & encapsulationKey, MutableByteSpan & decapsulationSeed)
+{
+    return CHIP_ERROR_NOT_IMPLEMENTED;
+}
+
+CHIP_ERROR MlKem768Encapsulate(ByteSpan encapsulationKey, MutableByteSpan & ciphertext, MutableByteSpan & sharedSecret)
+{
+    return CHIP_ERROR_NOT_IMPLEMENTED;
+}
+
+CHIP_ERROR MlKem768Decapsulate(ByteSpan decapsulationSeed, ByteSpan ciphertext, MutableByteSpan & sharedSecret)
+{
+    return CHIP_ERROR_NOT_IMPLEMENTED;
+}
+
 CHIP_ERROR VerifyAttestationCertificateFormat(const ByteSpan & cert, AttestationCertType certType)
 {
 #if defined(MBEDTLS_X509_CRT_PARSE_C)

@@ -179,6 +179,146 @@ bool IsMlDsa65Supported()
 #endif
 }
 
+bool IsMlKem768Supported()
+{
+#if !CHIP_CRYPTO_BORINGSSL && defined(NID_ML_KEM_768)
+    return true;
+#else
+    return false;
+#endif
+}
+
+#if !CHIP_CRYPTO_BORINGSSL && defined(NID_ML_KEM_768)
+
+CHIP_ERROR MlKem768GenerateKeypair(MutableByteSpan & encapsulationKey, MutableByteSpan & decapsulationSeed)
+{
+    VerifyOrReturnError(encapsulationKey.size() >= kMlKem768_EncapsulationKey_Length, CHIP_ERROR_BUFFER_TOO_SMALL);
+    VerifyOrReturnError(decapsulationSeed.size() >= kMlKem768_DecapsulationSeed_Length, CHIP_ERROR_BUFFER_TOO_SMALL);
+
+    CHIP_ERROR error = CHIP_ERROR_INTERNAL;
+    size_t ekLen     = 0;
+    size_t seedLen   = 0;
+
+    EVP_PKEY * pkey = EVP_PKEY_Q_keygen(nullptr, nullptr, "ML-KEM-768");
+    VerifyOrReturnError(pkey != nullptr, CHIP_ERROR_INTERNAL);
+
+    VerifyOrExit(EVP_PKEY_get_octet_string_param(pkey, OSSL_PKEY_PARAM_PUB_KEY, encapsulationKey.data(),
+                                                 encapsulationKey.size(), &ekLen) == 1,
+                 error = CHIP_ERROR_INTERNAL);
+    VerifyOrExit(ekLen == kMlKem768_EncapsulationKey_Length, error = CHIP_ERROR_INTERNAL);
+    VerifyOrExit(EVP_PKEY_get_octet_string_param(pkey, OSSL_PKEY_PARAM_ML_KEM_SEED, decapsulationSeed.data(),
+                                                 decapsulationSeed.size(), &seedLen) == 1,
+                 error = CHIP_ERROR_INTERNAL);
+    VerifyOrExit(seedLen == kMlKem768_DecapsulationSeed_Length, error = CHIP_ERROR_INTERNAL);
+
+    encapsulationKey.reduce_size(ekLen);
+    decapsulationSeed.reduce_size(seedLen);
+    error = CHIP_NO_ERROR;
+
+exit:
+    EVP_PKEY_free(pkey);
+    return error;
+}
+
+CHIP_ERROR MlKem768Encapsulate(ByteSpan encapsulationKey, MutableByteSpan & ciphertext, MutableByteSpan & sharedSecret)
+{
+    VerifyOrReturnError(encapsulationKey.size() == kMlKem768_EncapsulationKey_Length, CHIP_ERROR_INVALID_ARGUMENT);
+    VerifyOrReturnError(ciphertext.size() >= kMlKem768_Ciphertext_Length, CHIP_ERROR_BUFFER_TOO_SMALL);
+    VerifyOrReturnError(sharedSecret.size() >= kMlKem768_SharedSecret_Length, CHIP_ERROR_BUFFER_TOO_SMALL);
+
+    CHIP_ERROR error         = CHIP_ERROR_INTERNAL;
+    EVP_PKEY * pubKey        = nullptr;
+    EVP_PKEY_CTX * encapsCtx = nullptr;
+    size_t ctLen             = ciphertext.size();
+    size_t ssLen             = sharedSecret.size();
+
+    OSSL_PARAM pubParams[] = { OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PUB_KEY,
+                                                       const_cast<uint8_t *>(encapsulationKey.data()),
+                                                       encapsulationKey.size()),
+                               OSSL_PARAM_END };
+
+    EVP_PKEY_CTX * fromDataCtx = EVP_PKEY_CTX_new_from_name(nullptr, "ML-KEM-768", nullptr);
+    VerifyOrReturnError(fromDataCtx != nullptr, CHIP_ERROR_INTERNAL);
+
+    VerifyOrExit(EVP_PKEY_fromdata_init(fromDataCtx) == 1, error = CHIP_ERROR_INTERNAL);
+    VerifyOrExit(EVP_PKEY_fromdata(fromDataCtx, &pubKey, EVP_PKEY_PUBLIC_KEY, pubParams) == 1, error = CHIP_ERROR_INTERNAL);
+
+    encapsCtx = EVP_PKEY_CTX_new_from_pkey(nullptr, pubKey, nullptr);
+    VerifyOrExit(encapsCtx != nullptr, error = CHIP_ERROR_INTERNAL);
+    VerifyOrExit(EVP_PKEY_encapsulate_init(encapsCtx, nullptr) == 1, error = CHIP_ERROR_INTERNAL);
+    VerifyOrExit(EVP_PKEY_encapsulate(encapsCtx, ciphertext.data(), &ctLen, sharedSecret.data(), &ssLen) == 1,
+                 error = CHIP_ERROR_INTERNAL);
+    VerifyOrExit(ctLen == kMlKem768_Ciphertext_Length && ssLen == kMlKem768_SharedSecret_Length, error = CHIP_ERROR_INTERNAL);
+
+    ciphertext.reduce_size(ctLen);
+    sharedSecret.reduce_size(ssLen);
+    error = CHIP_NO_ERROR;
+
+exit:
+    EVP_PKEY_CTX_free(encapsCtx);
+    EVP_PKEY_free(pubKey);
+    EVP_PKEY_CTX_free(fromDataCtx);
+    return error;
+}
+
+CHIP_ERROR MlKem768Decapsulate(ByteSpan decapsulationSeed, ByteSpan ciphertext, MutableByteSpan & sharedSecret)
+{
+    VerifyOrReturnError(decapsulationSeed.size() == kMlKem768_DecapsulationSeed_Length, CHIP_ERROR_INVALID_ARGUMENT);
+    VerifyOrReturnError(ciphertext.size() == kMlKem768_Ciphertext_Length, CHIP_ERROR_INVALID_ARGUMENT);
+    VerifyOrReturnError(sharedSecret.size() >= kMlKem768_SharedSecret_Length, CHIP_ERROR_BUFFER_TOO_SMALL);
+
+    CHIP_ERROR error         = CHIP_ERROR_INTERNAL;
+    EVP_PKEY * privKey       = nullptr;
+    EVP_PKEY_CTX * decapsCtx = nullptr;
+    size_t ssLen             = sharedSecret.size();
+
+    OSSL_PARAM privParams[] = { OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_ML_KEM_SEED,
+                                                        const_cast<uint8_t *>(decapsulationSeed.data()),
+                                                        decapsulationSeed.size()),
+                                OSSL_PARAM_END };
+
+    EVP_PKEY_CTX * fromDataCtx = EVP_PKEY_CTX_new_from_name(nullptr, "ML-KEM-768", nullptr);
+    VerifyOrReturnError(fromDataCtx != nullptr, CHIP_ERROR_INTERNAL);
+
+    VerifyOrExit(EVP_PKEY_fromdata_init(fromDataCtx) == 1, error = CHIP_ERROR_INTERNAL);
+    VerifyOrExit(EVP_PKEY_fromdata(fromDataCtx, &privKey, EVP_PKEY_KEYPAIR, privParams) == 1, error = CHIP_ERROR_INTERNAL);
+
+    decapsCtx = EVP_PKEY_CTX_new_from_pkey(nullptr, privKey, nullptr);
+    VerifyOrExit(decapsCtx != nullptr, error = CHIP_ERROR_INTERNAL);
+    VerifyOrExit(EVP_PKEY_decapsulate_init(decapsCtx, nullptr) == 1, error = CHIP_ERROR_INTERNAL);
+    VerifyOrExit(EVP_PKEY_decapsulate(decapsCtx, sharedSecret.data(), &ssLen, ciphertext.data(), ciphertext.size()) == 1,
+                 error = CHIP_ERROR_INTERNAL);
+    VerifyOrExit(ssLen == kMlKem768_SharedSecret_Length, error = CHIP_ERROR_INTERNAL);
+
+    sharedSecret.reduce_size(ssLen);
+    error = CHIP_NO_ERROR;
+
+exit:
+    EVP_PKEY_CTX_free(decapsCtx);
+    EVP_PKEY_free(privKey);
+    EVP_PKEY_CTX_free(fromDataCtx);
+    return error;
+}
+
+#else // !CHIP_CRYPTO_BORINGSSL && defined(NID_ML_KEM_768)
+
+CHIP_ERROR MlKem768GenerateKeypair(MutableByteSpan & encapsulationKey, MutableByteSpan & decapsulationSeed)
+{
+    return CHIP_ERROR_NOT_IMPLEMENTED;
+}
+
+CHIP_ERROR MlKem768Encapsulate(ByteSpan encapsulationKey, MutableByteSpan & ciphertext, MutableByteSpan & sharedSecret)
+{
+    return CHIP_ERROR_NOT_IMPLEMENTED;
+}
+
+CHIP_ERROR MlKem768Decapsulate(ByteSpan decapsulationSeed, ByteSpan ciphertext, MutableByteSpan & sharedSecret)
+{
+    return CHIP_ERROR_NOT_IMPLEMENTED;
+}
+
+#endif // !CHIP_CRYPTO_BORINGSSL && defined(NID_ML_KEM_768)
+
 // Relative security strength of the algorithms allowed in an attestation chain. A certificate
 // may not carry a key stronger than the algorithm that signed it, so these values are ordered
 // and compared; they are not persisted or exchanged anywhere.
